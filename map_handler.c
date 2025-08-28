@@ -2,65 +2,93 @@
 #include <unistd.h>
 #include "my_bsq.h"
 
-static const char* parse_map_dimensions(const char *buffer, int *rows, int *cols) {
-    int i = 0;
-    *rows = 0;
-    while (buffer[i] >= '0' && buffer[i] <= '9') {
-        *rows = (*rows) * 10 + (buffer[i] - '0');
-        i++;
+static void free_partial_map(Map *map, int rows_allocated) {
+    if (!map) return;
+    if (map->grid) {
+        for (int i = 0; i < rows_allocated; i++) {
+            free(map->grid[i]);
+        }
+        free(map->grid);
     }
-    if (buffer[i] != '\n') return NULL;
-    i++;
-
-    const char *map_start = buffer + i;
-    *cols = 0;
-    while (map_start[*cols] != '\n' && map_start[*cols] != '\0') {
-        (*cols)++;
-    }
-    return map_start;
+    free(map);
 }
 
-static int fill_map_grid(Map *map, const char *map_start) {
-    map->grid = malloc(map->rows * sizeof(char*));
-    if (!map->grid) return 0;
+static int get_map_dimensions(const char *filepath, int *rows, int *cols) {
+    int fd = open(filepath, 0);
+    if (fd < 0) return 0;
 
-    int i = 0;
-    for (int r = 0; r < map->rows; r++) {
-        map->grid[r] = malloc(map->cols * sizeof(char));
-        if (!map->grid[r]) {
-            for (int k = 0; k < r; k++) free(map->grid[k]);
-            free(map->grid);
-            return 0;
-        }
-        for (int c = 0; c < map->cols; c++) {
-            map->grid[r][c] = map_start[i++];
-        }
-        if (map_start[i] == '\n') i++;
+    char c;
+    *rows = 0;
+    
+    while (read(fd, &c, 1) > 0 && c != '\n') {
+        if (c < '0' || c > '9') { close(fd); return 0; }
+        *rows = *rows * 10 + (c - '0');
     }
-    return 1;
+    if (*rows == 0) { close(fd); return 0; }
+
+    *cols = 0;
+    while (read(fd, &c, 1) > 0 && c != '\n') {
+        (*cols)++;
+    }
+    close(fd);
+    return (*cols > 0);
+}
+
+static int fill_and_validate_map(int fd, Map *map) {
+    char c;
+    int actual_rows = 0;
+    
+    while (read(fd, &c, 1) > 0 && c != '\n');
+
+    for (int i = 0; i < map->rows; i++) {
+        map->grid[i] = malloc(map->cols * sizeof(char));
+        if (!map->grid[i]) return 0;
+
+        int bytes_read = read(fd, map->grid[i], map->cols);
+        if (bytes_read != map->cols) return 0;
+
+        for (int j = 0; j < map->cols; j++) {
+            if (map->grid[i][j] != EMPTY_CHAR && map->grid[i][j] != OBSTACLE_CHAR) {
+                return 0;
+            }
+        }
+
+        if (read(fd, &c, 1) != 1 || c != '\n') return 0;
+        actual_rows++;
+    }
+    if (read(fd, &c, 1) > 0) return 0;
+    return (actual_rows == map->rows);
 }
 
 Map* load_map(const char *filepath) {
-    char buffer[1024 * 1024];
-    int fd = open(filepath, 0);
-    if (fd < 0) return NULL;
-    int bytes_read = read(fd, buffer, sizeof(buffer));
-    close(fd);
-    if (bytes_read <= 0) return NULL;
-    buffer[bytes_read] = '\0';
+    int rows, cols;
+    if (!get_map_dimensions(filepath, &rows, &cols)) return NULL;
 
     Map *map = malloc(sizeof(Map));
     if (!map) return NULL;
+    map->rows = rows;
+    map->cols = cols;
+    map->grid = malloc(rows * sizeof(char*));
+    if (!map->grid) {
+        free(map);
+        return NULL;
+    }
 
-    const char *map_start = parse_map_dimensions(buffer, &map->rows, &map->cols);
-    if (!map_start || map->rows == 0 || map->cols == 0) {
-        free(map);
+    int fd = open(filepath, 0);
+    if (fd < 0) {
+        free_partial_map(map, 0);
         return NULL;
     }
-    if (!fill_map_grid(map, map_start)) {
-        free(map);
+
+    if (!fill_and_validate_map(fd, map)) {
+        close(fd);
+        int rows_allocated = 0;
+        for(int i=0; i<rows; ++i) if(map->grid[i]) rows_allocated++; else break;
+        free_partial_map(map, rows_allocated);
         return NULL;
     }
+
+    close(fd);
     return map;
 }
 
